@@ -1,0 +1,4 @@
+!dist/
+target/
+# Written by `wasm-backend`.
+*/wit/deps/tauri-backend/

@@ -221,6 +221,10 @@ fn component_commands_and_types() {
     // Typed helper.
     let sum: i32 = b.call("fixture", "add", json!({ "a": 1, "b": 2 })).unwrap();
     assert_eq!(sum, 3);
+    let sum: i32 =
+        tauri::async_runtime::block_on(b.call_async("fixture", "add", json!({ "a": 2, "b": 2 })))
+            .unwrap();
+    assert_eq!(sum, 4);
 
     // Errors.
     assert!(matches!(
@@ -525,7 +529,13 @@ fn modules_missing_at_startup_load_when_built() {
     app.listen_any(tauri_plugin_wasm_backend::EVENT_MODULE_LOADED, move |e| {
         tx.send(e.payload().to_string()).unwrap();
     });
-    assert!(matches!(b.module("late"), Err(Error::ModuleNotFound(_))));
+    match b.invoke("late", "add", Value::Null) {
+        Err(Error::NotLoaded { module, message }) => {
+            assert_eq!(module, "late");
+            assert!(message.contains("Has it been built?"), "{message}");
+        }
+        other => panic!("expected `NotLoaded`, got {other:?}"),
+    }
 
     copy(&component(), &path);
     let payload: Value = serde_json::from_str(&wait_for(&rx)).unwrap();
@@ -616,7 +626,7 @@ fn typescript_out_dir() {
 }
 
 /// Runs the example's JavaScript component (built with componentize-qjs by
-/// `examples/tauri-app/scripts/build-wasm.mjs`) when
+/// `pnpm wasm:build` there) when
 /// `WASM_BACKEND_JS_FIXTURE` points to it.
 #[test]
 fn javascript_component() {
@@ -836,7 +846,7 @@ fn typed_host_imports_are_checked_at_load() {
         "{err}"
     );
     assert!(err.contains("`test:typed/app#fail-hard`"), "{err}");
-    assert!(matches!(b.module("typed"), Err(Error::ModuleNotFound(_))));
+    assert!(matches!(b.module("typed"), Err(Error::NotLoaded { .. })));
 }
 
 #[test]
@@ -964,7 +974,7 @@ fn load_gate_and_restart_limit() {
     let mut asked = [wait_for(&rx), wait_for(&rx)];
     asked.sort();
     assert_eq!(asked, ["approved", "unknown"]);
-    assert!(matches!(b.module("unknown"), Err(Error::ModuleNotFound(_))));
+    assert!(matches!(b.module("unknown"), Err(Error::NotLoaded { .. })));
     // What the gate refused is listed with everything a user would be asked.
     let inactive = b.inactive();
     assert_eq!(inactive.len(), 1);

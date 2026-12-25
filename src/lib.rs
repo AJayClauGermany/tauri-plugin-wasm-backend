@@ -21,25 +21,26 @@
 //! use tauri_plugin_wasm_backend::{Builder, Capabilities, ModuleConfig};
 //!
 //! let plugin: tauri::plugin::TauriPlugin<tauri::Wry, _> = Builder::new()
+//!     // A function of the app that modules may call.
+//!     .host_command("app_version", |ctx, _args: ()| {
+//!         Ok::<_, String>(ctx.app.package_info().version.to_string())
+//!     })
+//!     // The module built from `wasm/greeter`, and all it may do.
 //!     .module(
 //!         "greeter",
-//!         ModuleConfig::from_path("../wasm/dist/greeter.wasm").capabilities(
+//!         ModuleConfig::default().capabilities(
 //!             Capabilities::default()
 //!                 .allow_emit("greeter://*")
-//!                 .allow_host_command("now"),
+//!                 .allow_host_command("app_version"),
 //!         ),
 //!     )
-//!     .host_command("now", |_ctx, _args: ()| {
-//!         Ok::<_, String>(
-//!             std::time::SystemTime::now()
-//!                 .duration_since(std::time::UNIX_EPOCH)
-//!                 .unwrap()
-//!                 .as_millis() as u64,
-//!         )
-//!     })
 //!     .build();
 //! // tauri::Builder::default().plugin(plugin)
 //! ```
+//!
+//! Modules can be configured in `tauri.conf.json` (`plugins.wasm-backend`)
+//! instead; host commands are always registered here. See the README for
+//! the whole way from an empty app to a hot-reloading module.
 
 use std::{collections::HashMap, fmt::Display, path::PathBuf, sync::Arc};
 
@@ -78,8 +79,9 @@ impl<R: Runtime, T: Manager<R>> WasmBackendExt<R> for T {
 }
 
 /// Builds the plugin. Configuration from `plugins.wasm-backend` in
-/// `tauri.conf.json` is merged with the configuration given here (modules
-/// registered here win on name conflicts).
+/// `tauri.conf.json` is merged with the configuration given here. Where both
+/// set something, this wins: per module name, per limit, and as a whole for
+/// everything else.
 pub struct Builder<R: Runtime = Wry> {
     config: Config,
     limits: Option<Limits>,
@@ -138,7 +140,22 @@ impl<R: Runtime> Builder<R> {
         }
     }
 
-    /// Register a module.
+    /// Register a module, usually with its capabilities:
+    ///
+    /// ```
+    /// use tauri_plugin_wasm_backend::{Builder, Capabilities, ModuleConfig};
+    ///
+    /// let builder = Builder::<tauri::Wry>::new().module(
+    ///     "greeter",
+    ///     ModuleConfig::default()
+    ///         .capabilities(Capabilities::default().allow_emit("greeter://*")),
+    /// );
+    /// ```
+    ///
+    /// A module without a path is loaded from where `wasm-backend build`
+    /// puts it: `../wasm/dist/<name>.wasm` (seen from `src-tauri`) in debug
+    /// builds, and `wasm/<name>.wasm` in the bundled resources in release
+    /// builds. That is also the case in `tauri.conf.json`.
     pub fn module(mut self, name: impl Into<String>, config: ModuleConfig) -> Self {
         self.config.modules.insert(name.into(), config);
         self
@@ -155,7 +172,8 @@ impl<R: Runtime> Builder<R> {
 
     /// Resource limits (memory, time per call, restarts) for every module
     /// that doesn't set its own in its capabilities: app modules, external
-    /// plugins and modules loaded at runtime alike.
+    /// plugins and modules loaded at runtime alike. External plugins get
+    /// [`Limits::EXTERNAL`] for what is set nowhere.
     pub fn limits(mut self, limits: Limits) -> Self {
         self.limits = Some(limits);
         self
@@ -176,7 +194,7 @@ impl<R: Runtime> Builder<R> {
         self
     }
 
-    /// Register a host command that modules can call, if their
+    /// Register a host command: a function of the app that modules can call, if their
     /// capabilities allow it: through the host `invoke` function, or as a
     /// typed function a WIT module imports (checked when it loads; see the
     /// README). Arguments are deserialized from JSON, like Tauri command
@@ -290,6 +308,9 @@ impl<R: Runtime> Builder<R> {
             .setup(move |app, api| {
                 let mut config = api.config().clone().unwrap_or_default();
                 config.modules.extend(builder_config.modules);
+                for (name, module) in &mut config.modules {
+                    use_default_paths(name, module);
+                }
                 if builder_config.external.is_some() {
                     config.external = builder_config.external;
                 }
@@ -300,7 +321,7 @@ impl<R: Runtime> Builder<R> {
                     config.state_dir = builder_config.state_dir;
                 }
                 if let Some(limits) = limits {
-                    config.limits = limits;
+                    config.limits = merge_limits(limits, config.limits);
                 }
                 let hot_reload = config.hot_reload.unwrap_or(cfg!(debug_assertions));
                 if hot_reload && !cfg!(feature = "hot-reload") {
@@ -376,6 +397,27 @@ impl<R: Runtime> Builder<R> {
     }
 }
 
+/// Where a module without a configured path is: the layout `wasm-backend
+/// build` and the README's `bundle.resources` entry produce.
+fn use_default_paths(name: &str, module: &mut ModuleConfig) {
+    if module.bytes.is_some() || module.path.is_some() {
+        return;
+    }
+    module.path = Some(format!("wasm/{name}.wasm").into());
+    if module.dev_path.is_none() {
+        module.dev_path = Some(format!("../wasm/dist/{name}.wasm").into());
+    }
+}
+
+/// The limits set in `first`, and those of `second` for the others.
+fn merge_limits(first: Limits, second: Limits) -> Limits {
+    Limits {
+        memory_limit_mb: first.memory_limit_mb.or(second.memory_limit_mb),
+        timeout_ms: first.timeout_ms.or(second.timeout_ms),
+        max_restarts: first.max_restarts.or(second.max_restarts),
+    }
+}
+
 /// Initializes the plugin with the configuration from `tauri.conf.json`.
 pub fn init<R: Runtime>() -> TauriPlugin<R, Option<Config>> {
     Builder::new().build()
@@ -383,6 +425,43 @@ pub fn init<R: Runtime>() -> TauriPlugin<R, Option<Config>> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn modules_without_a_path_use_the_conventional_one() {
+        let paths = |mut module: ModuleConfig| {
+            use_default_paths("greeter", &mut module);
+            let path = |dev| module.configured_path(dev).map(|p| p.to_path_buf());
+            (path(true), path(false))
+        };
+        let some = |p: &str| Some(PathBuf::from(p));
+        let conventional = some("wasm/greeter.wasm");
+        assert_eq!(
+            paths(ModuleConfig::default()),
+            (some("../wasm/dist/greeter.wasm"), conventional.clone())
+        );
+        assert_eq!(
+            paths(ModuleConfig::default().dev_path("out/g.wasm")),
+            (some("out/g.wasm"), conventional)
+        );
+        // A configured path is used in both, as it always was.
+        assert_eq!(
+            paths(ModuleConfig::from_path("g.wasm")),
+            (some("g.wasm"), some("g.wasm"))
+        );
+        assert_eq!(paths(ModuleConfig::from_bytes(*b"x")), (None, None));
+    }
+
+    #[test]
+    fn limits_from_both_places_are_combined() {
+        let code = Limits::default().timeout_ms(1000);
+        let file = Limits::default().timeout_ms(5).memory_limit_mb(64);
+        assert_eq!(
+            merge_limits(code, file),
+            Limits::default().timeout_ms(1000).memory_limit_mb(64)
+        );
+    }
+
     /// The WIT package shipped to guests (repository root, npm package) must
     /// match the one the engine is compiled against.
     #[test]
