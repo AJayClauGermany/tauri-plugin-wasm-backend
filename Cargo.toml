@@ -27,7 +27,7 @@ specta = ["wasm-backend-core/specta"]
 [dependencies]
 # Engines, capabilities, registry and hot reload, shared with non-Tauri hosts.
 # Pulled from git until wasm-backend-core is published on crates.io.
-wasm-backend-core = { version = "0.1.0", git = "https://github.com/AJayClauGermany/rust-wasm-core-interchange", rev = "17beae80e115064d02de04f5cf328a87565769be", default-features = false }
+wasm-backend-core = { version = "0.1.0", git = "https://github.com/AJayClauGermany/rust-wasm-core-interchange", rev = "72c591b7aad947a756a888b306fdbfb2119db0f8", default-features = false }
 tauri = { version = "2.12.5" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
