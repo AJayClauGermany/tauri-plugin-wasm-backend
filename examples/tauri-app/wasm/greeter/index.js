@@ -1,14 +1,15 @@
 // A backend module written in plain JavaScript, compiled to a WebAssembly
 // component. Edit this file while `pnpm tauri dev` runs: it is rebuilt and
 // hot reloaded without recompiling the Rust app.
-import { log, emit } from 'tauri:backend/host@0.1.0';
+import { emit } from 'tauri:backend/host@0.1.0';
 // Host commands imported in wit/world.wit: typed, no JSON strings.
 import { appVersion } from 'example:greeter/app';
 
 let count = 0;
 
 export function greet(name) {
-  log('info', `greeting ${name}`);
+  // Goes to the app's log.
+  console.log('greeting', name);
   // Allowed by `capabilities.events.emit` in tauri.conf.json.
   emit('greeter://greeted', JSON.stringify({ name }));
   return `Hello, ${name}! You've been greeted from JavaScript running in WASM!`;
@@ -31,7 +32,7 @@ export function increment(by) {
 export const events = {
   // Receives the events listed in `capabilities.events.listen`.
   onEvent(event, payload) {
-    log('info', `received ${event}: ${payload}`);
+    console.log(`received ${event}: ${payload}`);
     emit('greeter://pong', JSON.stringify({ count, received: JSON.parse(payload) }));
   },
 };

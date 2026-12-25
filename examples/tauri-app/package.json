@@ -4,12 +4,11 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "node scripts/dev.mjs",
-    "build": "node scripts/build-wasm.mjs && vite build",
+    "dev": "wasm-backend dev \"vite\" \"svelte-check --watch --preserveWatchOutput --output human\"",
+    "build": "wasm-backend build && vite build",
     "check": "svelte-check --output human",
     "preview": "vite preview",
-    "wasm:build": "node scripts/build-wasm.mjs",
-    "wasm:watch": "node scripts/build-wasm.mjs --watch",
+    "wasm:build": "wasm-backend build",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -19,7 +18,7 @@
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.0.0",
     "@tauri-apps/cli": "^2.0.0",
-    "componentize-qjs": "^0.5.0",
+    "componentize-qjs": "^0.7.0",
     "svelte": "^5.0.0",
     "svelte-check": "^4.7.8",
     "typescript": "^5.9.3",

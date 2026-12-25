@@ -3,25 +3,22 @@
 A Tauri + Svelte app with a JavaScript WIT module (`wasm/greeter`) and a Rust
 Extism module (`wasm/stats`).
 
+The page calls both, shows what they emit, and lists all modules with buttons
+to reload, disable and enable them. Everything about the modules is in
+`src-tauri/tauri.conf.json`; the host command they use is in
+`src-tauri/src/lib.rs`.
+
 ## Running
 
-Build the frontend API at the repository root first. The example depends on
-it via `file:../../`, and its `dist-js/` output isn't committed:
-
 ```sh
-# from the repository root
-pnpm install
-pnpm build
-
-# then, from examples/tauri-app
 pnpm install
 pnpm tauri dev   # then edit wasm/greeter/index.js
 ```
 
-pnpm copies `file:` dependencies at install time, so rerun `pnpm install` here
-after rebuilding the API. If Vite reports `Failed to resolve import
-"tauri-plugin-wasm-backend-api"`, the copy is stale: delete `node_modules` and
-reinstall.
+The app uses the plugin and its npm package from this repository
+(`file:../../`). pnpm copies the package when it installs it: after changing
+`guest-js/` or `cli/`, run `pnpm build` at the repository root and
+`pnpm install` here again.
 
 ## Recommended IDE Setup
 

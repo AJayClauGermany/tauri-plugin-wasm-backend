@@ -2,7 +2,10 @@
 //! the Tauri variant, so `?` on a `tauri::Error` keeps working in code that
 //! returns this crate's [`Result`].
 
-use serde::{Serialize, ser::Serializer};
+use serde::{
+    Serialize,
+    ser::{SerializeStruct, Serializer},
+};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -12,10 +15,20 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Tauri(#[from] tauri::Error),
-    #[error("WASM module `{0}` is not loaded")]
+    /// No module has this name.
+    #[error("there is no WASM module named `{0}`")]
     ModuleNotFound(String),
-    #[error("WASM module `{module}` has no command `{command}`")]
-    CommandNotFound { module: String, command: String },
+    /// The module is known, but failed to load or was refused (see
+    /// [`WasmBackend::inactive`](crate::WasmBackend::inactive)).
+    #[error("WASM module `{module}` is not loaded ({message})")]
+    NotLoaded { module: String, message: String },
+    #[error("WASM module `{module}` has no command `{command}` (it has: {})", .commands.join(", "))]
+    CommandNotFound {
+        module: String,
+        command: String,
+        /// The commands it does have.
+        commands: Vec<String>,
+    },
     #[error("WASM module `{module}` failed to load: {message}")]
     Load { module: String, message: String },
     #[error("invalid arguments for `{command}`: {message}")]
@@ -25,8 +38,9 @@ pub enum Error {
     /// itself, so the frontend receives exactly what the module returned.
     #[error("{}", display_value(.0))]
     Command(serde_json::Value),
-    /// The module trapped, ran out of fuel/time/memory, or returned malformed
-    /// output.
+    /// The call didn't return: the module trapped (a panic, an uncaught
+    /// exception, a timeout, running out of memory), or was reloaded,
+    /// disabled or unloaded while it hung.
     #[error("WASM runtime error: {0}")]
     Runtime(String),
     /// The module trapped more often than its `maxRestarts` capability
@@ -53,6 +67,31 @@ pub enum Error {
     EngineDisabled(&'static str),
 }
 
+impl Error {
+    /// What kind of error it is, as the frontend sees it
+    /// (`WasmBackendError.kind`). `None` for [`Error::Command`]: that is the
+    /// module's own error value, not one of the backend.
+    pub fn kind(&self) -> Option<&'static str> {
+        Some(match self {
+            Error::Command(_) => return None,
+            Error::Io(_) => "io",
+            Error::Tauri(_) => "tauri",
+            Error::ModuleNotFound(_) => "module-not-found",
+            Error::NotLoaded { .. } => "not-loaded",
+            Error::CommandNotFound { .. } => "command-not-found",
+            Error::Load { .. } => "load",
+            Error::InvalidArgs { .. } => "invalid-args",
+            Error::Runtime(_) => "runtime",
+            Error::Stopped { .. } => "stopped",
+            Error::Disabled(_) => "disabled",
+            Error::State(_) => "state",
+            Error::NotAllowed(_) => "not-allowed",
+            Error::Reentrant(_) => "reentrant",
+            Error::EngineDisabled(_) => "engine-disabled",
+        })
+    }
+}
+
 impl From<wasm_backend_core::Error> for Error {
     fn from(error: wasm_backend_core::Error) -> Self {
         use wasm_backend_core::Error as Core;
@@ -64,7 +103,16 @@ impl From<wasm_backend_core::Error> for Error {
                 Err(e) => Error::Io(std::io::Error::other(e)),
             },
             Core::ModuleNotFound(m) => Error::ModuleNotFound(m),
-            Core::CommandNotFound { module, command } => Error::CommandNotFound { module, command },
+            Core::NotLoaded { module, message } => Error::NotLoaded { module, message },
+            Core::CommandNotFound {
+                module,
+                command,
+                commands,
+            } => Error::CommandNotFound {
+                module,
+                command,
+                commands,
+            },
             Core::Load { module, message } => Error::Load { module, message },
             Core::InvalidArgs { command, message } => Error::InvalidArgs { command, message },
             Core::Command(v) => Error::Command(v),
@@ -86,14 +134,24 @@ fn display_value(v: &serde_json::Value) -> String {
     }
 }
 
+/// A module's own error value is passed on as it is, like the `Err` of a
+/// Rust command. Everything else becomes `{ source, kind, message }`, which
+/// `guest-js` turns into a `WasmBackendError`, so the frontend can tell the
+/// two apart without parsing messages.
 impl Serialize for Error {
     fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        match self {
-            Error::Command(value) => value.serialize(serializer),
-            other => serializer.serialize_str(other.to_string().as_ref()),
+        match (self, self.kind()) {
+            (Error::Command(value), _) => value.serialize(serializer),
+            (error, kind) => {
+                let mut s = serializer.serialize_struct("Error", 3)?;
+                s.serialize_field("source", "wasm-backend")?;
+                s.serialize_field("kind", &kind)?;
+                s.serialize_field("message", &error.to_string())?;
+                s.end()
+            }
         }
     }
 }
@@ -101,6 +159,22 @@ impl Serialize for Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_frontend_can_tell_errors_apart() {
+        let json = |e: Error| serde_json::to_value(e).unwrap();
+        // What the module returned, whatever it is.
+        let own = serde_json::json!({ "code": 7 });
+        assert_eq!(json(Error::Command(own.clone())), own);
+        assert_eq!(
+            json(Error::ModuleNotFound("x".into())),
+            serde_json::json!({
+                "source": "wasm-backend",
+                "kind": "module-not-found",
+                "message": "there is no WASM module named `x`"
+            })
+        );
+    }
 
     #[test]
     fn tauri_errors_convert() {

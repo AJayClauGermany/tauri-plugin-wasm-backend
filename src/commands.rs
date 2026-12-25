@@ -5,12 +5,12 @@ use tauri::{
     ipc::{CommandScope, GlobalScope},
 };
 
-use wasm_backend_core::{name_matches, wildcard_match};
+use wasm_backend_core::{name_denied, name_matches, wildcard_match};
 
 use crate::{Error, InactiveModule, ModuleInfo, Result, WasmBackendExt};
 
-/// Scope entry of the `invoke` command, used in capability files to restrict
-/// which modules and commands the frontend may call:
+/// Scope entry of the `invoke` command, used in capability files to say
+/// which modules and commands a window may call:
 ///
 /// ```json
 /// {
@@ -22,8 +22,12 @@ use crate::{Error, InactiveModule, ModuleInfo, Result, WasmBackendExt};
 ///
 /// `module` and `command` support `*` wildcards; omitting `command` matches
 /// every command of the module.
+///
+/// `allow` entries only *add* access, to modules that aren't exposed
+/// (external plugins, and app modules with `"expose": false`). To take
+/// access away, use `deny` entries or `"expose": false`.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InvokeScope {
     pub module: String,
     #[serde(default)]
@@ -31,12 +35,19 @@ pub struct InvokeScope {
 }
 
 impl InvokeScope {
-    fn matches(&self, module: &str, command: &str) -> bool {
+    fn allows(&self, module: &str, command: &str) -> bool {
+        self.covers(module, command, name_matches)
+    }
+
+    /// Unlike [`InvokeScope::allows`], in every spelling of the command: a
+    /// denied `admin_*` can't be called as `adminReset` either.
+    fn denies(&self, module: &str, command: &str) -> bool {
+        self.covers(module, command, name_denied)
+    }
+
+    fn covers(&self, module: &str, command: &str, matches: fn(&str, &str) -> bool) -> bool {
         wildcard_match(&self.module, module)
-            && self
-                .command
-                .as_deref()
-                .is_none_or(|c| name_matches(c, command))
+            && self.command.as_deref().is_none_or(|c| matches(c, command))
     }
 }
 
@@ -50,10 +61,10 @@ fn check_scope(
     module: &str,
     command: &str,
 ) -> bool {
-    if denies.iter().any(|s| s.matches(module, command)) {
+    if denies.iter().any(|s| s.denies(module, command)) {
         return false;
     }
-    exposed || allows.iter().any(|s| s.matches(module, command))
+    exposed || allows.iter().any(|s| s.allows(module, command))
 }
 
 #[command]
@@ -87,7 +98,7 @@ pub(crate) async fn invoke<R: Runtime>(
         &command,
     ) {
         return Err(Error::NotAllowed(format!(
-            "invoking `{module}`/`{command}` is not allowed by the `wasm-backend:allow-invoke` scope"
+            "this window may not invoke `{command}` of WASM module `{module}` (add {{ \"module\": \"{module}\" }} to the `allow` scope of `wasm-backend:allow-invoke` in the app's capabilities, unless a `deny` entry is meant to stop it)"
         )));
     }
     backend
@@ -242,7 +253,20 @@ mod tests {
             "m",
             "getUser"
         ));
-        // Denies win.
+        // A typo in an entry is an error, not a scope that matches more.
+        assert!(
+            serde_json::from_str::<InvokeScope>(r#"{ "module": "x", "comand": "y" }"#).is_err()
+        );
+        // Denies win, however the command is spelled.
+        for spelling in ["admin_reset", "admin-reset", "adminReset"] {
+            assert!(!check_scope(
+                &[],
+                &[&scope("*", Some("admin_*"))],
+                true,
+                "greeter",
+                spelling
+            ));
+        }
         assert!(!check_scope(
             &[&any_greeter],
             &[&admin],

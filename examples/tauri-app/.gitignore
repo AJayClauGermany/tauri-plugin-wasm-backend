@@ -23,8 +23,6 @@ dist-ssr
 *.sln
 *.sw?
 
-# Backend module build outputs
-/wasm/dist
+# Backend module build outputs (see also wasm/.gitignore)
 /wasm/*/target
 /wasm/*/Cargo.lock
-/wasm/*/wit/deps

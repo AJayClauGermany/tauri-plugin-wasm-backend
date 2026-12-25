@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, EventId, Listener, Manager, Runtime, path::BaseDirectory};
 use wasm_backend_core::{
@@ -72,6 +72,17 @@ impl<R: Runtime> Platform for TauriPlatform<R> {
     fn spawn_blocking(&self, task: Box<dyn FnOnce() + Send + 'static>) {
         tauri::async_runtime::spawn_blocking(task);
     }
+
+    fn missing_file_advice(&self) -> Option<String> {
+        Some(
+            if cfg!(debug_assertions) {
+                "Has it been built? `wasm-backend dev` in `beforeDevCommand` does it, and `wasm-backend check` says what else is missing"
+            } else {
+                "Is it bundled? `bundle.resources` in tauri.conf.json needs `\"../wasm/dist/\": \"wasm/\"`, and `wasm-backend build` has to run first (`beforeBuildCommand`)"
+            }
+            .into(),
+        )
+    }
 }
 
 /// Context passed to host commands.
@@ -121,14 +132,25 @@ impl<R: Runtime> WasmBackend<R> {
             .map_err(|e| Error::Runtime(e.to_string()))?
     }
 
-    /// Typed variant of [`WasmBackend::invoke`].
-    pub fn call<A: Serialize, T: for<'de> Deserialize<'de>>(
+    /// Typed variant of [`WasmBackend::invoke`]. In async code (an async
+    /// Tauri command, say), use [`WasmBackend::call_async`].
+    pub fn call<A: Serialize, T: DeserializeOwned>(
         &self,
         module: &str,
         command: &str,
         args: A,
     ) -> Result<T> {
         Ok(self.0.call(module, command, args)?)
+    }
+
+    /// [`WasmBackend::call`] on a blocking thread.
+    pub async fn call_async<A: Serialize, T: DeserializeOwned>(
+        &self,
+        module: &str,
+        command: &str,
+        args: A,
+    ) -> Result<T> {
+        Ok(self.0.call_async(module, command, args).await?)
     }
 
     /// Deliver an event directly to a module's event handler, regardless of
@@ -153,8 +175,8 @@ impl<R: Runtime> WasmBackend<R> {
     }
 
     /// Switch a module off: it is unloaded and stays that way, an external
-    /// plugin too, until [`WasmBackend::enable`] is called. Its state is
-    /// kept.
+    /// plugin too, until [`WasmBackend::enable`] is called. Its state store
+    /// is kept. A call still running after 2 seconds is interrupted.
     ///
     /// This lasts until the app exits, and the app decides what to do the
     /// next time it starts: remember the user's choice and call this again,
@@ -210,8 +232,9 @@ impl<R: Runtime> WasmBackend<R> {
         Ok(self.0.unload(name)?)
     }
 
-    /// Reload a module from its file, even if the file is unchanged (which
-    /// resets the module's state).
+    /// Reload a module from its file, even if the file is unchanged: its
+    /// memory starts fresh, its state store stays. A call still running 2
+    /// seconds after the new version is ready is interrupted.
     pub fn reload(&self, name: &str) -> Result<ModuleInfo> {
         Ok(self.0.reload(name)?)
     }

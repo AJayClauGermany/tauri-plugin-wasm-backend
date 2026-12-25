@@ -5,6 +5,7 @@
     disableModule,
     enableModule,
     invokeModule,
+    isWasmBackendError,
     listInactiveModules,
     listModules,
     onModuleError,
@@ -65,7 +66,11 @@
   })
 
   /** @param {Promise<unknown>} promise */
-  const run = (promise) => promise.then(append).catch((e) => append(`error: ${JSON.stringify(e)}`))
+  const run = (promise) =>
+    promise.then(append).catch((e) =>
+      // Crashes, missing modules and the like, or what the module threw.
+      append(isWasmBackendError(e) ? `${e.kind}: ${e.message}` : `rejected: ${JSON.stringify(e)}`)
+    )
 
   // Typed: `greet(name: string): Promise<string>`.
   const greetWasm = () => run(greeter.greet(name || 'World'))
