@@ -28,7 +28,9 @@ export async function create(project, name, language) {
   for (const file of readdirSync(template, { recursive: true, withFileTypes: true })) {
     if (!file.isFile()) continue
     const from = join(file.parentPath ?? file.path, file.name)
-    writeFile(join(dir, relative(template, from)), readFileSync(from, 'utf8').replaceAll('{{name}}', name))
+    // `Cargo.toml.template`: cargo looks at every Cargo.toml in a git dependency.
+    const to = join(dir, relative(template, from)).replace(/\.template$/, '')
+    writeFile(to, readFileSync(from, 'utf8').replaceAll('{{name}}', name))
   }
   log(`created ${relative(project.root, dir)}`)
   return check(project, { fix: true, created: name })
